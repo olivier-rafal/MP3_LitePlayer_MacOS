@@ -86,7 +86,7 @@ struct ContentView: View {
     private var trackList: some View {
         List(selection: $selection) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, url in
-                row(url).tag(index)
+                row(url, selected: selection.contains(index)).tag(index)
             }
             .onMove(perform: shown == nil ? nil : { from, to in
                 selection = []
@@ -100,24 +100,37 @@ struct ContentView: View {
         }
         .overlay {
             if rows.isEmpty {
-                Text(shown == nil ? "Glissez un dossier ou des MP3 ici"
-                                  : "Playlist vide : glissez des MP3 ici, ou clic droit sur des morceaux")
-                    .foregroundStyle(.secondary)
-                    .padding()
+                VStack(spacing: 12) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 40))
+                        .foregroundStyle(Color.accentColor)
+                    Text(shown == nil ? "Glissez un dossier ou des MP3 ici"
+                                      : "Playlist vide : glissez des MP3 ici, ou clic droit sur des morceaux")
+                        .foregroundStyle(.secondary)
+                }
+                .padding()
             }
         }
     }
 
-    private func row(_ url: URL) -> some View {
+    private func row(_ url: URL, selected: Bool) -> some View {
         let exists = !missing.contains(url)
+        let playing = url == player.current
         return HStack {
-            Image(systemName: "speaker.wave.2.fill").opacity(url == player.current ? 1 : 0)
+            Image(systemName: "speaker.wave.2.fill")
+                .foregroundStyle(selected ? Color.primary : Color.accentColor)
+                .opacity(playing ? 1 : 0)
             Text(url.deletingPathExtension().lastPathComponent)
+                .fontWeight(playing ? .semibold : .regular)
             Spacer()
             Text(exists ? url.deletingLastPathComponent().lastPathComponent : "introuvable")
                 .foregroundStyle(exists ? Color.secondary : Color.red)
         }
         .lineLimit(1)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
+        .background(Color.accentColor.opacity(playing && !selected ? 0.16 : 0),
+                    in: RoundedRectangle(cornerRadius: 6))
     }
 
     @ViewBuilder
@@ -184,29 +197,78 @@ struct Controls: View {
     @EnvironmentObject var player: Player
 
     var body: some View {
-        VStack(spacing: 6) {
-            Text(player.current?.deletingPathExtension().lastPathComponent ?? "—")
-                .lineLimit(1)
-            // Ligne toujours présente, pour que la fenêtre ne bouge pas quand un message apparaît.
-            Text(player.message ?? " ")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        HStack(spacing: 14) {
+            Image(systemName: "music.note")
+                .font(.title2)
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            // Largeur fixe, pour que les boutons ne bougent pas d'un morceau à l'autre.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold).help(title)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).help(subtitle)
+            }
+            .lineLimit(1)
+            .frame(width: 150, alignment: .leading)
+
+            Button(action: player.previous) { icon("backward.end.fill") }
+                .help("Piste précédente")
+                .accessibilityLabel("Piste précédente")
+            Button(action: player.toggle) {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.accentColor, in: Circle())
+                    .contentShape(Circle())
+            }
+            .help(player.isPlaying ? "Pause" : "Lecture")
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Lecture")
+            Button(action: player.next) { icon("forward.end.fill") }
+                .help("Piste suivante")
+                .accessibilityLabel("Piste suivante")
+
             Progress(player: player, clock: player.clock)
-            HStack(spacing: 20) {
-                Toggle(isOn: $player.shuffled) { Image(systemName: "shuffle") }
-                    .toggleStyle(.button)
-                    .help("Lecture aléatoire")
-                Button(action: player.previous) { Image(systemName: "backward.fill") }
-                Button(action: player.toggle) {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 20)
-                }
-                Button(action: player.next) { Image(systemName: "forward.fill") }
-                Image(systemName: "speaker.wave.2")
-                Slider(value: $player.volume, in: 0...1).frame(width: 100)
+
+            Button { player.shuffled.toggle() } label: {
+                icon("shuffle")
+                    .foregroundStyle(player.shuffled ? Color.accentColor : Color.secondary)
+                    .background(Color.accentColor.opacity(player.shuffled ? 0.16 : 0),
+                                in: RoundedRectangle(cornerRadius: 6))
+            }
+            .help("Lecture aléatoire")
+            .accessibilityLabel("Lecture aléatoire")
+            .accessibilityAddTraits(player.shuffled ? .isSelected : [])
+            HStack(spacing: 6) {
+                Image(systemName: "speaker.wave.2").foregroundStyle(.secondary).accessibilityHidden(true)
+                Slider(value: $player.volume, in: 0...1)
+                    .frame(width: 70)
+                    .help("Volume")
+                    .accessibilityLabel("Volume")
             }
         }
-        .padding(10)
+        .buttonStyle(.plain)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private var title: String {
+        player.current?.deletingPathExtension().lastPathComponent ?? "Aucun morceau"
+    }
+
+    /// Le dossier du morceau, ou le message du moment s'il y en a un.
+    private var subtitle: String {
+        player.message ?? player.current?.deletingLastPathComponent().lastPathComponent ?? " "
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.title3)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
     }
 }
 
@@ -216,12 +278,15 @@ struct Progress: View {
 
     var body: some View {
         HStack {
-            Text(format(clock.time)).monospacedDigit()
+            Text(format(clock.time))
             Slider(value: Binding(get: { clock.time }, set: { player.seek(to: $0) }),
                    in: 0...max(player.duration, 1))
                 .disabled(player.current == nil)
-            Text(format(player.duration)).monospacedDigit()
+                .accessibilityLabel("Position")
+            Text(format(player.duration))
         }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
     }
 
     private func format(_ seconds: TimeInterval) -> String {

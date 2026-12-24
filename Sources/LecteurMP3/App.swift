@@ -2,6 +2,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
+enum Main {
+    static func main() {
+        // Accent orange pour cette app seulement ; à fixer avant qu'AppKit ne lise ses couleurs.
+        let defaults = UserDefaults.standard
+        var domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        domain["AppleAccentColor"] = 1
+        defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+        LecteurMP3App.main()
+    }
+}
+
 struct LecteurMP3App: App {
     @NSApplicationDelegateAdaptor private var app: AppDelegate
     @StateObject private var store = PlaylistStore()
@@ -12,7 +23,7 @@ struct LecteurMP3App: App {
                 .environmentObject(app)
                 .environmentObject(app.player)
                 .environmentObject(store)
-                .frame(minWidth: 640, minHeight: 400)
+                .frame(minWidth: 700, minHeight: 400)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
