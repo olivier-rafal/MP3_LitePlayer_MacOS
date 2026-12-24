@@ -1,10 +1,15 @@
 import AVFoundation
 import MediaPlayer
 
+/// Position de lecture, à part pour que seule la barre de progression se redessine.
+final class Clock: ObservableObject {
+    @Published var time: TimeInterval = 0
+}
+
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var current: URL?
     @Published private(set) var isPlaying = false
-    @Published var time: TimeInterval = 0
+    let clock = Clock()
     @Published private(set) var duration: TimeInterval = 0
     @Published var message: String?
     @Published var shuffled = UserDefaults.standard.bool(forKey: "shuffled") {
@@ -30,7 +35,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         setUpMediaKeys()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self, self.isPlaying, let audio = self.audio else { return }
-            self.time = audio.currentTime
+            self.clock.time = audio.currentTime
         }
     }
 
@@ -38,7 +43,8 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard !list.isEmpty else { return }
         tracks = list
         queue.load(count: list.count, start: start, shuffled: shuffled)
-        startCurrent()
+        message = nil
+        if !startCurrent() && !move({ $0.next() }) { stop() }
     }
 
     func toggle() { isPlaying ? pause() : resume() }
@@ -56,46 +62,69 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func next() {
-        if queue.next() { startCurrent() }
+        message = nil
+        move { $0.next() }
     }
 
     func previous() {
-        if time <= 3, queue.previous() { startCurrent() } else { seek(to: 0) }
+        message = nil
+        if clock.time > 3 || !move({ $0.previous() }) { seek(to: 0) }
     }
 
     func seek(to seconds: TimeInterval) {
-        audio?.currentTime = seconds
-        time = seconds
+        guard let audio else { return }
+        audio.currentTime = seconds
+        clock.time = seconds
         updateNowPlaying()
     }
 
-    /// Lit le morceau courant ; saute les fichiers illisibles ou disparus.
-    private func startCurrent() {
-        message = nil
-        while let index = queue.current {
-            let url = tracks[index]
-            if let player = try? AVAudioPlayer(contentsOf: url) {
-                audio?.stop()
-                audio = player
-                player.delegate = self
-                player.volume = Float(volume)
-                current = url
-                duration = player.duration
-                time = 0
-                resume()
-                return
-            }
-            message = "Fichier illisible : \(url.lastPathComponent)"
-            if !queue.next() { break }
+    /// Avance (ou recule) jusqu'au prochain morceau lisible ; sinon, reste sur place.
+    @discardableResult
+    private func move(_ step: (inout PlayQueue) -> Bool) -> Bool {
+        let start = queue
+        while step(&queue) {
+            if startCurrent() { return true }
         }
+        queue = start
+        return false
+    }
+
+    /// Lit le morceau courant ; renvoie false s'il est illisible ou a disparu.
+    private func startCurrent() -> Bool {
+        guard let index = queue.current else { return false }
+        let url = tracks[index]
+        guard let player = try? AVAudioPlayer(contentsOf: url) else {
+            message = "Fichier illisible : \(url.lastPathComponent)"
+            return false
+        }
+        audio?.stop()
+        audio = player
+        player.delegate = self
+        player.volume = Float(volume)
+        current = url
+        duration = player.duration
+        clock.time = 0
+        resume()
+        return true
+    }
+
+    private func stop() {
+        audio?.stop()
+        audio = nil
+        current = nil
+        isPlaying = false
+        duration = 0
+        clock.time = 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        if queue.next() {
-            startCurrent()
-        } else {
+        guard player === audio else { return }
+        message = nil
+        if !move({ $0.next() }) {
             isPlaying = false
-            time = 0
+            clock.time = 0
             updateNowPlaying()
         }
     }

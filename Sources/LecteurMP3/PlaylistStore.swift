@@ -5,22 +5,29 @@ final class PlaylistStore: ObservableObject {
         didSet { save() }
     }
 
-    private let file = URL.applicationSupportDirectory.appending(path: "LecteurMP3/playlists.json")
+    @Published var error: String?
 
-    init() {
-        guard let data = try? Data(contentsOf: file) else { return }
-        if let saved = try? JSONDecoder().decode([Playlist].self, from: data) {
-            playlists = saved
-        } else {
+    private let file: URL
+
+    init(file: URL = URL.applicationSupportDirectory.appending(path: "LecteurMP3/playlists.json")) {
+        self.file = file
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            playlists = try JSONDecoder().decode([Playlist].self, from: Data(contentsOf: file))
+        } catch {
             // Fichier abîmé : on le met de côté au lieu de l'écraser.
             try? FileManager.default.moveItem(at: file, to: file.appendingPathExtension("bak-\(UUID())"))
         }
     }
 
     private func save() {
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? JSONEncoder().encode(playlists).write(to: file, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try JSONEncoder().encode(playlists).write(to: file, options: .atomic)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func create(with urls: [URL] = []) -> Playlist.ID {

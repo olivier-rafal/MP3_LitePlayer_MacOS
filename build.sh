@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 mkdir -p .build
 
 if [ "$1" = test ]; then
-    swiftc -parse-as-library Sources/LecteurMP3/Logic.swift Tests/check.swift -o .build/check
+    swiftc -parse-as-library Sources/LecteurMP3/Logic.swift Sources/LecteurMP3/Player.swift \
+        Sources/LecteurMP3/PlaylistStore.swift Tests/check.swift -o .build/check
     exec .build/check
 fi
 
@@ -37,6 +38,12 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>MP3 ou dossier</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.mp3</string><string>public.folder</string></array>
+</dict></array>
 </dict></plist>
 EOF
 codesign --force -s - "$APP"

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @EnvironmentObject var app: AppDelegate
     @EnvironmentObject var player: Player
     @EnvironmentObject var store: PlaylistStore
 
@@ -9,6 +10,8 @@ struct ContentView: View {
     @State private var selection = Set<Int>()
     @State private var renaming: Playlist.ID?
     @State private var newName = ""
+    @State private var missing = Set<URL>()      // fichiers affichés mais introuvables
+    @State private var opening: Task<Void, Never>?
 
     private var playlist: Playlist? { store.playlists.first { $0.id == shown } }
     private var rows: [URL] { playlist?.paths.map { URL(fileURLWithPath: $0) } ?? loaded }
@@ -23,8 +26,28 @@ struct ContentView: View {
             Divider()
             Controls()
         }
-        .dropDestination(for: URL.self) { urls, _ in open(urls) }
-        .toolbar { Button("Ouvrir…", systemImage: "folder", action: choose) }
+        .dropDestination(for: URL.self) { urls, _ in
+            if let shown { add(urls, to: shown) } else { open(urls) }
+            return true
+        }
+        .onChange(of: app.opened, initial: true) {
+            guard !app.opened.isEmpty else { return }
+            open(app.opened)
+            app.opened = []
+        }
+        .task(id: Checked(urls: rows, current: player.current)) {
+            let urls = rows
+            let found = await Task.detached {
+                Set(urls.filter { !FileManager.default.fileExists(atPath: $0.path) })
+            }.value
+            if !Task.isCancelled { missing = found }
+        }
+        .alert("Playlists non enregistrées", isPresented: Binding(get: { store.error != nil },
+                                                                  set: { if !$0 { store.error = nil } })) {
+        } message: {
+            Text(store.error ?? "")
+        }
+        .toolbar { Button("Ouvrir…", systemImage: "folder", action: app.choose) }
         .onChange(of: shown) { selection = [] }
         .alert("Renommer la playlist", isPresented: Binding(get: { renaming != nil },
                                                              set: { if !$0 { renaming = nil } })) {
@@ -78,7 +101,7 @@ struct ContentView: View {
         .overlay {
             if rows.isEmpty {
                 Text(shown == nil ? "Glissez un dossier ou des MP3 ici"
-                                  : "Playlist vide : clic droit sur des morceaux pour les ajouter")
+                                  : "Playlist vide : glissez des MP3 ici, ou clic droit sur des morceaux")
                     .foregroundStyle(.secondary)
                     .padding()
             }
@@ -86,7 +109,7 @@ struct ContentView: View {
     }
 
     private func row(_ url: URL) -> some View {
-        let exists = FileManager.default.fileExists(atPath: url.path)
+        let exists = !missing.contains(url)
         return HStack {
             Image(systemName: "speaker.wave.2.fill").opacity(url == player.current ? 1 : 0)
             Text(url.deletingPathExtension().lastPathComponent)
@@ -121,27 +144,40 @@ struct ContentView: View {
         if let shown { store.update(shown, change) }
     }
 
-    @discardableResult
-    private func open(_ urls: [URL]) -> Bool {
-        let found = Scanner.mp3s(in: urls)
-        guard !found.isEmpty else {
-            player.message = "Aucun MP3 trouvé"
-            return false
+    /// Remplace « En cours » et lance la lecture ; la dernière ouverture demandée l'emporte.
+    private func open(_ urls: [URL]) {
+        opening?.cancel()
+        opening = Task { @MainActor in
+            let found = await scan(urls)
+            guard !Task.isCancelled, !found.isEmpty else { return }
+            loaded = found
+            shown = nil
+            selection = []
+            player.play(found)
         }
-        loaded = found
-        shown = nil
-        selection = []
-        player.play(found)
-        return true
     }
 
-    private func choose() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.mp3]
-        if panel.runModal() == .OK { open(panel.urls) }
+    private func add(_ urls: [URL], to id: Playlist.ID) {
+        Task { @MainActor in
+            let found = await scan(urls)
+            if !found.isEmpty { store.update(id) { $0.paths += found.map(\.path) } }
+        }
     }
+
+    /// Cherche les MP3 en arrière-plan, pour ne pas figer la fenêtre.
+    @MainActor
+    private func scan(_ urls: [URL]) async -> [URL] {
+        player.message = "Recherche des MP3…"
+        let found = await Task.detached { Scanner.mp3s(in: urls) }.value
+        if !Task.isCancelled { player.message = found.isEmpty ? "Aucun MP3 trouvé" : nil }
+        return found
+    }
+}
+
+/// Ce qui déclenche une nouvelle vérification des fichiers : la liste ou le morceau change.
+private struct Checked: Equatable {
+    let urls: [URL]
+    let current: URL?
 }
 
 struct Controls: View {
@@ -149,14 +185,14 @@ struct Controls: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(player.message ?? player.current?.deletingPathExtension().lastPathComponent ?? "—")
+            Text(player.current?.deletingPathExtension().lastPathComponent ?? "—")
                 .lineLimit(1)
-            HStack {
-                Text(clock(player.time)).monospacedDigit()
-                Slider(value: Binding(get: { player.time }, set: { player.seek(to: $0) }),
-                       in: 0...max(player.duration, 1))
-                Text(clock(player.duration)).monospacedDigit()
-            }
+            // Ligne toujours présente, pour que la fenêtre ne bouge pas quand un message apparaît.
+            Text(player.message ?? " ")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Progress(player: player, clock: player.clock)
             HStack(spacing: 20) {
                 Toggle(isOn: $player.shuffled) { Image(systemName: "shuffle") }
                     .toggleStyle(.button)
@@ -172,8 +208,23 @@ struct Controls: View {
         }
         .padding(10)
     }
+}
 
-    private func clock(_ seconds: TimeInterval) -> String {
+struct Progress: View {
+    let player: Player
+    @ObservedObject var clock: Clock
+
+    var body: some View {
+        HStack {
+            Text(format(clock.time)).monospacedDigit()
+            Slider(value: Binding(get: { clock.time }, set: { player.seek(to: $0) }),
+                   in: 0...max(player.duration, 1))
+                .disabled(player.current == nil)
+            Text(format(player.duration)).monospacedDigit()
+        }
+    }
+
+    private func format(_ seconds: TimeInterval) -> String {
         String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
